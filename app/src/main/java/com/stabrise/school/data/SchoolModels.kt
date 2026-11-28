@@ -29,6 +29,7 @@ data class LessonDetail(
     @SerializedName("title") val title: String,
     @SerializedName("content") val content: String? = null,
     @SerializedName("task_content") val taskContent: String? = null,
+    @SerializedName("lesson_type") val lessonType: String? = null,
     @SerializedName("materials") val materials: List<LessonMaterial>? = null
 )
 
@@ -41,10 +42,13 @@ private val youTubeLink = Regex(
     """(?:youtube(?:-nocookie)?\.com/(?:watch\?(?:[^\s"'<>)]*&)?v=|embed/|shorts/|live/)|youtu\.be/)([A-Za-z0-9_-]{11})"""
 )
 
+/** The video id of a YouTube link, or of the first one in a text. */
+fun youTubeId(text: String): String? = youTubeLink.find(text)?.groupValues?.get(1)
+
 /** The lesson API has no video field: the YouTube link is in the text or the attachments. */
 fun LessonDetail.youTubeVideoId(): String? {
     val sources = listOf(content) + materials.orEmpty().map { it.url } + taskContent
     return sources.firstNotNullOfOrNull { text ->
-        text?.let { youTubeLink.find(it)?.groupValues?.get(1) }
+        text?.let(::youTubeId)
     }
 }

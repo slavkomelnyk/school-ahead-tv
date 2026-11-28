@@ -3,6 +3,10 @@
 package com.stabrise.school
 
 import android.os.Bundle
+import android.annotation.SuppressLint
+import android.view.KeyEvent
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.BringIntoViewSpec
@@ -19,6 +23,21 @@ import java.util.Date
 import kotlinx.coroutines.delay
 import com.stabrise.school.data.UnfinishedVideo
 import com.stabrise.school.data.ContinueWatching
+import com.stabrise.school.data.LessonProgress
+import com.stabrise.school.data.Completions
+import com.stabrise.school.data.Auth
+import com.stabrise.school.ui.AccountScreen
+import com.stabrise.school.ui.CalendarScreen
+import com.stabrise.school.ui.LibraryScreen
+import com.stabrise.school.ui.Section
+import com.stabrise.school.ui.SectionsViewModel
+import com.stabrise.school.ui.TodayScreen
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Star
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
@@ -81,6 +100,17 @@ private val PAGE_START = 20.dp
 private val LocalCardWidth = compositionLocalOf { 240.dp }
 
 class MainActivity : ComponentActivity() {
+    override fun onStop() {
+        super.onStop()
+        // Covered already when the app comes back.
+        Auth.lock()
+    }
+
+    // The page under the cover must not react to the remote.
+    @SuppressLint("RestrictedApi")
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        Auth.checking || super.dispatchKeyEvent(event)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Keep the screen awake: no screensaver or sleep while the app is on screen.
@@ -95,22 +125,69 @@ class MainActivity : ComponentActivity() {
         )
         WatchStats.init(applicationContext)
         ContinueWatching.init(applicationContext)
+        LessonProgress.init(applicationContext)
+        Completions.init(applicationContext)
+        Auth.init(applicationContext)
+        lifecycleScope.launch {
+            // Runs anew every time the app comes to the screen.
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                Auth.checkAll()
+                while (true) {
+                    delay(if (Auth.hasUnconfirmed) 5_000L else 30_000L)
+                    Auth.verify()
+                }
+            }
+        }
         setContent {
             SchoolTheme {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     shape = RectangleShape
                 ) {
-                    SchoolTvApp()
+                    Box(Modifier.fillMaxSize()) {
+                        SchoolTvApp()
+                        if (Auth.checking) CheckingCover()
+                    }
                 }
             }
         }
     }
 }
 
+/** Hides the app, and the account names in it, until the server has confirmed the sign-ins. */
 @Composable
-fun SchoolTvApp(viewModel: SchoolTvViewModel = viewModel()) {
+private fun CheckingCover() {
+    Surface(modifier = Modifier.fillMaxSize(), shape = RectangleShape) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("Checking sign-in...", style = MaterialTheme.typography.titleMedium)
+        }
+    }
+}
+
+@Composable
+fun SchoolTvApp(
+    viewModel: SchoolTvViewModel = viewModel(),
+    sections: SectionsViewModel = viewModel()
+) {
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val section = sections.section
+    // Here, not on the account page: the profile can change while that page is gone.
+    LaunchedEffect(Auth.email) {
+        viewModel.onAccountChanged()
+        sections.onAccountChanged()
+        Auth.loadUser()
+    }
+
+    sections.video?.let { video ->
+        VideoPlayer(
+            videoId = video.youTubeId,
+            title = video.title,
+            startSeconds = video.startSeconds,
+            onProgress = sections::onProgress,
+            onClose = { sections.closePlayer() }
+        )
+        return
+    }
 
     viewModel.playingVideo?.video?.let { video ->
         VideoPlayer(
@@ -125,6 +202,10 @@ fun SchoolTvApp(viewModel: SchoolTvViewModel = viewModel()) {
 
     BackHandler(enabled = viewModel.selectedSubject != null && drawerState.currentValue == DrawerValue.Closed) {
         viewModel.goHome()
+    }
+    // Declared after the one above, so Back leaves a section first.
+    BackHandler(enabled = section != Section.HOME && drawerState.currentValue == DrawerValue.Closed) {
+        sections.back()
     }
     BackHandler(enabled = drawerState.currentValue == DrawerValue.Open) {
         drawerState.setValue(DrawerValue.Closed)
@@ -151,6 +232,14 @@ fun SchoolTvApp(viewModel: SchoolTvViewModel = viewModel()) {
                 // The closed drawer is only wide enough for icons.
                 if (drawerValue == DrawerValue.Open) {
                     Column {
+                        Auth.displayName?.let { name ->
+                            Text(
+                                text = name,
+                                style = MaterialTheme.typography.titleLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         Text(
                             text = "School Ahead",
                             style = MaterialTheme.typography.titleMedium,
@@ -170,8 +259,9 @@ fun SchoolTvApp(viewModel: SchoolTvViewModel = viewModel()) {
                 Spacer(modifier = Modifier.height(8.dp))
 
                 NavigationDrawerItem(
-                    selected = viewModel.selectedSubject == null,
+                    selected = section == Section.HOME && viewModel.selectedSubject == null,
                     onClick = {
+                        sections.open(Section.HOME)
                         viewModel.goHome()
                         drawerState.setValue(DrawerValue.Closed)
                     },
@@ -190,6 +280,31 @@ fun SchoolTvApp(viewModel: SchoolTvViewModel = viewModel()) {
                     )
                 }
 
+                val entries = listOf(
+                    Triple(Section.TODAY, "Today", Icons.Default.CheckCircle),
+                    Triple(Section.CALENDAR, "Calendar", Icons.Default.DateRange),
+                    Triple(Section.LIBRARY, "Library", Icons.Default.Star),
+                    Triple(Section.ACCOUNT, if (Auth.email == null) "Sign in" else "Profiles", Icons.Default.AccountCircle)
+                )
+                entries.forEach { (target, label, icon) ->
+                    NavigationDrawerItem(
+                        selected = section == target,
+                        onClick = {
+                            viewModel.goHome()
+                            sections.open(target)
+                            drawerState.setValue(DrawerValue.Closed)
+                        },
+                        leadingContent = { Icon(imageVector = icon, contentDescription = label) }
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
             }
         }
     ) {
@@ -204,7 +319,15 @@ fun SchoolTvApp(viewModel: SchoolTvViewModel = viewModel()) {
                 CompositionLocalProvider(LocalCardWidth provides cardWidth) {
                     val nothingToShow = if (viewModel.selectedSubject == null) viewModel.subjects.isEmpty()
                     else viewModel.topics == null
-                    if (viewModel.errorMessage != null && nothingToShow) {
+                    if (section == Section.ACCOUNT) {
+                        AccountScreen()
+                    } else if (section == Section.TODAY) {
+                        TodayScreen(sections)
+                    } else if (section == Section.CALENDAR) {
+                        CalendarScreen(sections)
+                    } else if (section == Section.LIBRARY) {
+                        LibraryScreen(sections)
+                    } else if (viewModel.errorMessage != null && nothingToShow) {
                         ErrorStateView(
                             message = viewModel.errorMessage ?: "Network error",
                             onRetry = { viewModel.retry() }
@@ -223,7 +346,11 @@ fun SchoolTvApp(viewModel: SchoolTvViewModel = viewModel()) {
 @Composable
 fun HomeScreen(viewModel: SchoolTvViewModel) {
     // Most watched first, but without jumping after every video: see WatchStats.order.
-    val subjects = remember(viewModel.subjects) { WatchStats.order(viewModel.subjects) }
+    // The class's subjects stay above the others; each group keeps an order of its own.
+    val subjects = remember(viewModel.subjects, Auth.email) {
+        val (mine, others) = viewModel.subjects.partition { it.id in viewModel.mySubjectIds }
+        WatchStats.order(mine, "order_class") + WatchStats.order(others)
+    }
     // The row that takes focus: the last visited one, otherwise the first one.
     val targetIndex = subjects.indexOfFirst { it.id == viewModel.lastSubjectId }.coerceAtLeast(0)
     val target = subjects.getOrNull(targetIndex)
@@ -257,6 +384,20 @@ fun HomeScreen(viewModel: SchoolTvViewModel) {
                 else -> "No subjects available"
             }
         )
+        // Without a focused item the remote does nothing, not even Left to the drawer.
+        if (subjects.isEmpty() && !viewModel.isLoading) {
+            val refreshFocus = remember { FocusRequester() }
+            LaunchedEffect(Unit) {
+                withFrameNanos { }
+                runCatching { refreshFocus.requestFocus() }
+            }
+            Button(
+                onClick = { viewModel.loadSubjects() },
+                modifier = Modifier.padding(start = CARD_GAP).focusRequester(refreshFocus)
+            ) {
+                Text("Refresh")
+            }
+        }
         LazyColumn(
             state = listState,
             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -451,6 +592,7 @@ fun SubjectScreen(viewModel: SchoolTvViewModel) {
     val targetLessonId = focus?.lessonId ?: targetLessons?.firstOrNull()?.id
     val focusRequester = remember { FocusRequester() }
     val clearFocusRequester = remember { FocusRequester() }
+    val searchFocusRequester = remember { FocusRequester() }
     var focusedLesson by remember(subject.id, query) { mutableStateOf<Lesson?>(null) }
 
     // Focus a video once the target row has loaded. With no search results, focus "Clear search".
@@ -460,6 +602,7 @@ fun SubjectScreen(viewModel: SchoolTvViewModel) {
             runCatching {
                 if (targetLessons.isNotEmpty()) focusRequester.requestFocus()
                 else if (query.isNotEmpty()) clearFocusRequester.requestFocus()
+                else searchFocusRequester.requestFocus()
             }
         }
     }
@@ -471,12 +614,14 @@ fun SubjectScreen(viewModel: SchoolTvViewModel) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         SubjectBanner(subject, { focusedLesson ?: targetLessons?.find { it.id == targetLessonId } }) {
-            SearchBar(
-                subjectId = subject.id,
-                query = query,
-                clearFocusRequester = clearFocusRequester,
-                onSearch = { viewModel.search(it) }
-            )
+            Box(Modifier.focusRequester(searchFocusRequester).focusGroup()) {
+                SearchBar(
+                    subjectId = subject.id,
+                    query = query,
+                    clearFocusRequester = clearFocusRequester,
+                    onSearch = { viewModel.search(it) }
+                )
+            }
         }
         PageStatus(
             viewModel.notice ?: viewModel.errorMessage
@@ -751,6 +896,7 @@ fun SearchBar(
     subjectId: Int?,
     query: String,
     clearFocusRequester: FocusRequester,
+    placeholder: String = "Search in this subject",
     onSearch: (String) -> Unit
 ) {
     var text by remember(subjectId, query) { mutableStateOf(query) }
@@ -831,7 +977,7 @@ fun SearchBar(
             ) {
                 SearchBarContent {
                     Text(
-                        text = text.ifEmpty { "Search in this subject" },
+                        text = text.ifEmpty { placeholder },
                         style = MaterialTheme.typography.bodyLarge,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -926,6 +1072,12 @@ fun ErrorStateView(
     message: String,
     onRetry: () -> Unit
 ) {
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        runCatching { focusRequester.requestFocus() }
+    }
+
     Box(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.Center
@@ -943,7 +1095,7 @@ fun ErrorStateView(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Button(onClick = onRetry) {
+            Button(onClick = onRetry, modifier = Modifier.focusRequester(focusRequester)) {
                 Icon(Icons.Default.Refresh, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
                 Text("Retry")

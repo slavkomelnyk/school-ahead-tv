@@ -17,6 +17,18 @@ An Android TV app for browsing and watching [Stabrise School](https://school.sta
 - Saved subjects, topics, and first lesson pages shown at once when available, then refreshed from the server
 - Full-screen YouTube playback with TV-friendly controls
 - Screen stays awake while the app is open
+- Sign in with a phone: choose **Sign in** in the side drawer, scan the QR code and confirm on the website
+- **Profiles**: several accounts on one TV; switch, add and sign out from the side drawer. Each has its own history
+- The name of the profile in use in the side drawer
+- A profile signed out on the website's *My devices* page is removed from the TV: while the app is open within about 30 seconds, and before anything is shown when the app or TV is turned back on
+- Without a connection to the server, accounts are not shown (they return once it can be reached)
+- A TV has limited access: lessons, schedule, class subjects and the user's name, nothing that changes the account. Email addresses are shown masked
+- **Today**: how much of the day is done, today's lessons and the unfinished earlier ones as a list (student accounts); selecting one plays its video
+- **Calendar**: the week's days with their progress on the left, the lessons of the chosen day on the right
+- A lesson from Today or Calendar left in the middle goes on from there (also with the **Continue** button at the top); watched to the end, a theory lesson becomes **✓ Done**; others keep their status until finished on the website (also when an assigned lesson is opened from the home or a subject page). Unfinished lessons of past days, and those days, are red
+- Every player saves positions the same way, on this TV only; they are deleted after a week without being watched
+- Signed in as a student, the home page lists all the class's subjects first, also those that are not public or have no lessons yet, then the public ones
+- **Library**: categories and search, their things that have videos, and a page per thing with its videos and the "About" text (no sign-in needed)
 
 ## Requirements
 
@@ -76,6 +88,19 @@ The app reads from `https://api-school.stabrise.com/`:
 | `GET api/public/subjects/{subject_id}/lesson-topics` | Topics of a subject |
 | `GET api/public/subjects/{subject_id}/lessons-page` | A page of lessons (`topic_id`, `q`, `limit`, `offset`) |
 | `GET api/public/lessons/{lesson_id}` | Lesson details |
+| `POST api/auth/device` | Starts a QR sign-in |
+| `POST api/auth/device/token` | Polled until the phone confirms; returns the tokens |
+| `POST api/auth/device/refresh` | New tokens (called at app start) |
+| `POST api/auth/device/logout` | Signs the TV out |
+| `GET api/auth/me` | The user's name (signed in) |
+| `GET api/schedule/today`, `GET api/schedule/calendar` | Lessons of today and of a week (signed in) |
+| `GET api/student-lessons/{id}` | A scheduled lesson; marks it as started (signed in) |
+| `POST api/student-lessons/{id}/confirm-understanding` | Completes a theory lesson watched to the end (signed in) |
+| `GET api/academics/my-subjects` | The class's subjects (signed in) |
+| `GET api/student-lessons/subjects/{id}/lesson-topics`, `.../lessons-page` | Topics and lessons of a class subject that is not public (signed in) |
+| `GET api/student-lessons/lessons/{id}/preview` | A lesson of such a subject not assigned yet (signed in) |
+| `GET api/preschool/library/index` | The library's things |
+| `GET api/preschool/continents/things/{key}` | One thing: videos and text |
 
 The base URL is set in `SchoolApi.kt`.
 
